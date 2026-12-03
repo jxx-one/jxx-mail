@@ -2,6 +2,8 @@
 
 基于 [Cloud Mail](https://github.com/maillab/cloud-mail)（MIT）二次开发的邮箱服务平台，运行在 Cloudflare Workers 上：一个域名即可开通多个邮箱账号，收发邮件、存储附件、管理与统计全部在 Cloudflare 侧完成。
 
+> 完整 API 接口文档：[API.md](API.md)
+
 ## 功能特性
 
 - **低成本部署**：整套服务跑在 Cloudflare Workers 上，无需自建服务器
@@ -137,6 +139,8 @@ pnpm test:unit
 
 ## 新增 API
 
+完整接口文档（含参数、返回结构、权限和 curl 示例）见 [API.md](API.md)。
+
 以下接口默认要求 JWT 登录；public 接口使用开放 API Token。
 
 | 方法 | 路径 | 说明 |
@@ -186,7 +190,42 @@ API Key 存储在 D1 中，系统设置接口只返回掩码，普通用户接�
 
 翻译功能不需要额外的 Workers AI 绑定；在后台配置 OpenAI 兼容服务即可。若使用外部翻译服务，请确保 Workers 可以访问对应地址。
 
-也可以使用 `.github/workflows/deploy-cloudflare.yml` 通过 GitHub Actions 部署，需在仓库 Secrets 中配置 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`D1_DATABASE_ID`、`KV_NAMESPACE_ID` 等变量。
+也可以使用 `.github/workflows/deploy-cloudflare.yml` 通过 GitHub Actions 部署。工作流里写成 `secrets.X || vars.X`，所以同一个变量放在 Actions **Secret** 或 **Variable** 都可以；两处都填时优先使用 Secret。
+
+### GitHub Actions 变量总表
+
+| 变量名 | 必需性 | 默认值 | 示例 | 用途 |
+| --- | --- | --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | **必需** | 无 | `xxxxx` | Cloudflare API 令牌，用于部署 Worker、创建/绑定 D1/KV/R2 |
+| `CLOUDFLARE_ACCOUNT_ID` | **必需** | 无 | `xxxxxxxx` | Cloudflare 账户 ID |
+| `CUSTOM_DOMAIN` | **必需（生产）** | 无 | `mail.example.com` | 网站访问域名；留空会删除路由并使用 `*.workers.dev` |
+| `DOMAIN` | **必需** | 无 | `["example.com","example2.com"]` | 邮箱域名列表，必须是 JSON 数组字符串 |
+| `ADMIN` | **必需** | 无 | `admin@example.com` | 管理员登录邮箱，初始化时创建该账号 |
+| `PASSWORD` | **必需** | 无 | `YourStrongPassword` | 管理员初始密码；为空时不会创建管理员 |
+| `JWT_SECRET` | **必需** | 无 | `jxxmail2026randomstring` | JWT 密钥；不能包含 `? % # / \`，建议随机长字符串 |
+| `D1_DATABASE_ID` | 可选，推荐填 | 无 | `xxxxxxxx-xxxx-xxxx` | D1 数据库 ID；留空则工作流自动创建，名字取 `NAME` |
+| `KV_NAMESPACE_ID` | 可选，推荐填 | 无 | `xxxxxxxxxxxx` | KV 命名空间 ID；留空则工作流自动创建，名字取 `NAME` |
+| `R2_BUCKET_NAME` | **建议必填** | 无 | `jxx-mail-attachments` | R2 桶名；留空会删除 R2 绑定并退回 KV，附件功能不建议这样 |
+| `NAME` | 可选 | `jxx-mail` | `jxx-mail` | Worker 名称；自动创建 D1/KV 时也用它作名称 |
+| `AI_MODEL` | 可选 | `@cf/meta/llama-3.1-8b-instruct-fast` | 同上 | Workers AI 模型，用于验证码识别 |
+| `EMAIL` | 可选 | 无 | `true` | **开关，不是邮箱地址**；填任意非空值即启用 Cloudflare Email Sending 的 `email` 绑定 |
+| `ANALYSIS_CACHE` | 可选 | `false` | `true` / `false` | 是否启用统计分析缓存 |
+
+**建议放 Secret 的变量**：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`PASSWORD`、`JWT_SECRET`。  
+**建议放 Variable 的变量**：`NAME`、`CUSTOM_DOMAIN`、`DOMAIN`、`ADMIN`、`D1_DATABASE_ID`、`KV_NAMESPACE_ID`、`R2_BUCKET_NAME`、`AI_MODEL`、`EMAIL`、`ANALYSIS_CACHE`。
+
+注意事项：
+
+1. `PASSWORD` 为空时不会创建管理员账号，登录不了后台。
+2. `DOMAIN` 必须是 JSON 数组，用双引号：`["example.com"]`，不能写成 `example.com`。
+3. `JWT_SECRET` 不能含 `? % # / \`，否则工作流会直接报错退出。
+4. `R2_BUCKET_NAME` 对应的桶要先在 Cloudflare 建好，工作流不会自动创建 R2。
+5. 如果让工作流自动创建 D1，而 `NAME` 又是 `jxx-mail`，配置里的 `database_name` 仍写着 `cloud-mail`；建议直接填 `D1_DATABASE_ID`，或把 `NAME` 设为 `cloud-mail`。
+6. `EMAIL` 是开关，不是邮箱地址。
+7. 工作流只在 push 到 `main` 且改动 `mail-worker/**` 或 `mail-vue/**` 时自动运行；其他分支需要手动点 `Run workflow`。
+8. 工作流里还残留 `LINUXDO_CLIENT_ID`、`LINUXDO_CLIENT_SECRET`、`LINUXDO_CALLBACK_URL` 的替换语句，但当前配置没有对应占位符，也没有在 env 中定义，**可以忽略**。
+
+变量最终写入 `mail-worker/wrangler-action.toml` 的对应关系：`NAME` → `name`，`CUSTOM_DOMAIN` → `routes.pattern`，`D1_DATABASE_ID` → `d1_databases.database_id`，`KV_NAMESPACE_ID` → `kv_namespaces.id`，`R2_BUCKET_NAME` → `r2_buckets.bucket_name`，`AI_MODEL` / `ANALYSIS_CACHE` / `DOMAIN` / `ADMIN` / `PASSWORD` / `JWT_SECRET` → `[vars]` 中对应字段。
 
 ## 许可证
 
